@@ -16,6 +16,7 @@ import {
     activateObject as activateObjectAction,
     switchPropagateVisibility as switchPropagateVisibilityAction,
     removeObject as removeObjectAction,
+    createAnnotationsAsync,
 } from 'actions/annotation-actions';
 import {
     ActiveControl, CombinedState, ColorBy,
@@ -24,10 +25,10 @@ import {
 import { openAnnotationsActionModal } from 'components/annotation-page/annotations-actions/annotations-actions-modal';
 import ObjectStateItemComponent from 'components/annotation-page/standard-workspace/objects-side-bar/object-item';
 import { getColor } from 'components/annotation-page/standard-workspace/objects-side-bar/shared';
-import openCVWrapper from 'utils/opencv-wrapper/opencv-wrapper';
+import openCVWrapper, { MatType } from 'utils/opencv-wrapper/opencv-wrapper';
 import { shift } from 'utils/math';
 import {
-    Label, ObjectState, Attribute, Job, ShapeType,
+    Label, ObjectState, Attribute, Job, ShapeType, ObjectType, Source, getCore,
 } from 'cvat-core-wrapper';
 import { Canvas, CanvasMode } from 'cvat-canvas-wrapper';
 import { Canvas3d } from 'cvat-canvas3d-wrapper';
@@ -66,6 +67,7 @@ interface DispatchToProps {
     switchPropagateVisibility: (visible: boolean) => void;
     changeGroupColor(group: number, color: string): void;
     updateActiveControl(activeControl: ActiveControl): void;
+    createAnnotations: (objectStates: ObjectState[]) => void;
 }
 
 function mapStateToProps(state: CombinedState, own: OwnProps): StateToProps {
@@ -99,7 +101,7 @@ function mapStateToProps(state: CombinedState, own: OwnProps): StateToProps {
         ready,
         activeControl,
         colorBy,
-        jobInstance,
+        jobInstance: jobInstance as Job,
         frameNumber,
         activated: activatedStateID === clientID,
         minZLayer,
@@ -136,6 +138,9 @@ function mapDispatchToProps(dispatch: any): DispatchToProps {
         },
         updateActiveControl(activeControl: ActiveControl): void {
             dispatch(updateActiveControlAction(activeControl));
+        },
+        createAnnotations(objectStates: ObjectState[]): void {
+            dispatch(createAnnotationsAsync(objectStates));
         },
     };
 }
@@ -278,7 +283,7 @@ class ObjectItemContainer extends React.PureComponent<Props, State> {
         const { objectState, readonly, minZLayer } = this.props;
 
         if (!readonly) {
-            objectState.zOrder = objectState.zOrder - 1;
+            objectState.zOrder = minZLayer - 1;
             this.commit();
         }
     };
@@ -287,7 +292,7 @@ class ObjectItemContainer extends React.PureComponent<Props, State> {
         const { objectState, readonly, maxZLayer } = this.props;
 
         if (!readonly) {
-            objectState.zOrder = objectState.zOrder + 1;
+            objectState.zOrder = maxZLayer + 1;
             this.commit();
         }
     };
@@ -378,6 +383,304 @@ class ObjectItemContainer extends React.PureComponent<Props, State> {
         openAnnotationsActionModal({ defaultObjectState: objectState });
     };
 
+    private convertToMask = async (): Promise<void> => {
+        const { objectState, readonly, jobInstance, removeObject, createAnnotations } = this.props;
+
+        if (readonly) {
+            return;
+        }
+        if (objectState.shapeType !== ShapeType.POLYGON) {
+            return;
+        }
+        if (!jobInstance) {
+            return;
+        }
+
+        try {
+            const cvat = getCore();
+
+            // Get canvas dimensions from job frame data
+            const frameData = await jobInstance.frames.get(objectState.frame);
+            const { width, height } = frameData;
+
+            // Convert polygon points to mask using canvas
+            const points = objectState.points as number[];
+                const canvas = document.createElement('canvas');
+            canvas.width = width;
+            canvas.height = height;
+            const ctx = canvas.getContext('2d');
+
+            if (!ctx) {
+                return;
+            }
+
+            // Draw polygon on canvas (background white, polygon black)
+            ctx.fillStyle = 'white';
+            ctx.fillRect(0, 0, width, height);
+            ctx.fillStyle = 'black';
+            ctx.beginPath();
+            ctx.moveTo(points[0], points[1]);
+
+            for (let i = 2; i < points.length; i += 2) {
+                ctx.lineTo(points[i], points[i + 1]);
+            }
+            ctx.closePath();
+            ctx.fill();
+
+            // Find the bounding box of the polygon and extract only that region
+            let minX = width, minY = height, maxX = 0, maxY = 0;
+            for (let i = 0; i < points.length; i += 2) {
+                const x = points[i];
+                const y = points[i + 1];
+                minX = Math.min(minX, x);
+                maxX = Math.max(maxX, x);
+                minY = Math.min(minY, y);
+                maxY = Math.max(maxY, y);
+            }
+
+            const intMinX = Math.floor(minX);
+            const intMinY = Math.floor(minY);
+            const intMaxX = Math.ceil(maxX);
+            const intMaxY = Math.ceil(maxY);
+
+            const bboxWidth = intMaxX - intMinX + 1;
+            const bboxHeight = intMaxY - intMinY + 1;
+
+            const croppedImageData = ctx.getImageData(intMinX, intMinY, bboxWidth, bboxHeight);
+            const croppedMask: number[] = [];
+
+            for (let i = 0; i < croppedImageData.data.length; i += 4) {
+                croppedMask.push(croppedImageData.data[i] === 0 ? 1 : 0);
+            }
+
+            const rleData = cvat.utils.mask2Rle(croppedMask);
+            const maskPoints = [...rleData, intMinX, intMinY, intMaxX, intMaxY];
+
+            // Create new ObjectState with mask type using proper CVAT pattern
+            const newObjectState = new cvat.classes.ObjectState({
+                frame: objectState.frame,
+                objectType: ObjectType.SHAPE,
+                shapeType: ShapeType.MASK,
+                label: objectState.label,
+                points: maskPoints,
+                source: Source.MANUAL,
+                occluded: objectState.occluded || false,
+                zOrder: objectState.zOrder,
+                attributes: { ...objectState.attributes },
+            });
+
+            removeObject(objectState);
+            createAnnotations([newObjectState]);
+        } catch (error) {
+            // Conversion failed silently
+        }
+    };
+
+    private convertToPolygon = async (): Promise<void> => {
+        const { objectState, readonly, jobInstance, removeObject, createAnnotations } = this.props;
+
+        if (readonly || objectState.shapeType !== ShapeType.MASK || !jobInstance) {
+            return;
+        }
+
+        try {
+            const cvat = getCore();
+            const frameData = await jobInstance.frames.get(objectState.frame);
+            const { width, height } = frameData;
+            const allPoints = objectState.points as number[];
+
+            const rleData = allPoints.slice(0, -4);
+            const [left, top, right, bottom] = allPoints.slice(-4);
+            const maskWidth = right - left + 1;
+            const maskHeight = bottom - top + 1;
+            const maskData = cvat.utils.rle2Mask(rleData, maskWidth, maskHeight);
+
+            let polygonPoints: number[] = [];
+
+            if (openCVWrapper && openCVWrapper.isInitialized) {
+                try {
+                    const src = openCVWrapper.mat.fromData(maskWidth, maskHeight, MatType.CV_8UC1, maskData);
+                    try {
+                        const contours = openCVWrapper.contours.findContours(src, false);
+
+                        if (contours && contours.length > 0) {
+                            let largestContour = contours[0];
+                            let largestArea = 0;
+
+                            for (const contour of contours) {
+                                const area = this.calculatePolygonArea(contour);
+                                if (area > largestArea) {
+                                    largestArea = area;
+                                    largestContour = contour;
+                                }
+                            }
+
+                            if (largestContour.length >= 6) {
+                                polygonPoints = largestContour.map((coord, idx) => {
+                                    if (idx % 2 === 0) {
+                                        return coord + left;
+                                    } else {
+                                        return coord + top;
+                                    }
+                                });
+
+                                if (polygonPoints.length > 50 * 2) {
+                                    const sampledPoints = this.samplePointsToTarget(polygonPoints, 50);
+                                    polygonPoints = sampledPoints;
+                                }
+                            }
+                        }
+                    } finally {
+                        src.delete();
+                    }
+                } catch (openCVError) {
+                    // OpenCV failed, will use fallback
+                }
+            } else if (openCVWrapper && !openCVWrapper.isInitialized) {
+                try {
+                    await openCVWrapper.initialize(() => {});
+
+                    const src = openCVWrapper.mat.fromData(maskWidth, maskHeight, MatType.CV_8UC1, maskData);
+                    try {
+                        const contours = openCVWrapper.contours.findContours(src, false);
+
+                        if (contours && contours.length > 0) {
+                            let largestContour = contours[0];
+                            let largestArea = 0;
+
+                            for (const contour of contours) {
+                                const area = this.calculatePolygonArea(contour);
+                                if (area > largestArea) {
+                                    largestArea = area;
+                                    largestContour = contour;
+                                }
+                            }
+
+                            if (largestContour.length >= 6) {
+                                polygonPoints = largestContour.map((coord, idx) => {
+                                    if (idx % 2 === 0) {
+                                        return coord + left;
+                                    } else {
+                                        return coord + top;
+                                    }
+                                });
+
+                                if (polygonPoints.length > 50 * 2) {
+                                    const sampledPoints = this.samplePointsToTarget(polygonPoints, 50);
+                                    polygonPoints = sampledPoints;
+                                }
+                            }
+                        }
+                    } finally {
+                        src.delete();
+                    }
+                } catch (initError) {
+                    // OpenCV initialization failed, will use fallback
+                }
+            }
+
+            if (polygonPoints.length === 0) {
+                const contourPoints = this.traceContour(maskData, maskWidth, maskHeight, left, top);
+                polygonPoints = this.samplePointsToTarget(contourPoints, 50);
+            }
+
+            if (polygonPoints.length >= 6) {
+                const newObjectState = new cvat.classes.ObjectState({
+                    frame: objectState.frame,
+                    objectType: ObjectType.SHAPE,
+                    shapeType: ShapeType.POLYGON,
+                    label: objectState.label,
+                    points: polygonPoints,
+                    source: Source.MANUAL,
+                    occluded: objectState.occluded || false,
+                    zOrder: objectState.zOrder,
+                    attributes: { ...objectState.attributes },
+                });
+
+                removeObject(objectState);
+                createAnnotations([newObjectState]);
+            }
+        } catch (error: any) {
+            // Conversion failed silently
+        }
+    };
+
+    private calculatePolygonArea(points: number[]): number {
+        let area = 0;
+        const n = points.length / 2;
+
+        for (let i = 0; i < n; i++) {
+            const j = (i + 1) % n;
+            area += points[i * 2] * points[j * 2 + 1];
+            area -= points[j * 2] * points[i * 2 + 1];
+        }
+
+        return Math.abs(area) / 2;
+    };
+
+    private samplePointsToTarget(points: number[], targetVertices: number): number[] {
+        if (points.length <= targetVertices * 2) {
+            return points;
+        }
+
+        const totalVertices = points.length / 2;
+        const sampledPoints: number[] = [];
+
+        for (let i = 0; i < targetVertices; i++) {
+            const index = Math.floor((i * totalVertices) / targetVertices);
+            const actualIndex = Math.min(index * 2, points.length - 2);
+            sampledPoints.push(points[actualIndex], points[actualIndex + 1]);
+        }
+
+        return sampledPoints;
+    };
+
+    private traceContour(
+        maskData: number[],
+        maskWidth: number,
+        maskHeight: number,
+        offsetX: number,
+        offsetY: number
+    ): number[] {
+
+        // Find all boundary pixels
+        const boundaryPixels: Array<{x: number, y: number}> = [];
+
+        for (let y = 1; y < maskHeight - 1; y++) {
+            for (let x = 1; x < maskWidth - 1; x++) {
+                const idx = y * maskWidth + x;
+
+                if (maskData[idx] > 0) {
+                    // Check if it has at least one background neighbor
+                    const neighbors = [
+                        maskData[(y-1) * maskWidth + x],     // top
+                        maskData[y * maskWidth + (x+1)],     // right
+                        maskData[(y+1) * maskWidth + x],     // bottom
+                        maskData[y * maskWidth + (x-1)]      // left
+                    ];
+
+                    if (neighbors.some(neighbor => neighbor === 0)) {
+                        boundaryPixels.push({x, y});
+                    }
+                }
+            }
+        }
+
+        if (boundaryPixels.length === 0) {
+            // Fallback: rectangle
+            return [offsetX, offsetY, offsetX + maskWidth, offsetY, offsetX + maskWidth, offsetY + maskHeight, offsetX, offsetY + maskHeight];
+        }
+
+        // Convert to coordinate array and apply offset
+        const points: number[] = [];
+        for (const pixel of boundaryPixels) {
+            points.push(pixel.x + offsetX, pixel.y + offsetY);
+        }
+
+        return points;
+    }
+
+
     private commit(): void {
         const { objectState, readonly, updateState } = this.props;
         if (!readonly) {
@@ -431,6 +734,8 @@ class ObjectItemContainer extends React.PureComponent<Props, State> {
                 slice={this.slice}
                 resetCuboidPerspective={this.resetCuboidPerspective}
                 runAnnotationAction={this.runAnnotationAction}
+                convertToMask={this.convertToMask}
+                convertToPolygon={this.convertToPolygon}
             />
         );
     }

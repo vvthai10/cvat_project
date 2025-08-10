@@ -46,6 +46,8 @@ interface Props {
     runAnnotationAction(): void;
     edit(): void;
     slice(): void;
+    convertToMask(): void;
+    convertToPolygon(): void;
 }
 
 function ObjectItemComponent(props: Props): JSX.Element {
@@ -79,6 +81,8 @@ function ObjectItemComponent(props: Props): JSX.Element {
         runAnnotationAction,
         edit,
         slice,
+        convertToMask,
+        convertToPolygon,
         jobInstance,
         workspace,
     } = props;
@@ -142,6 +146,8 @@ function ObjectItemComponent(props: Props): JSX.Element {
                     edit={edit}
                     slice={slice}
                     runAnnotationAction={runAnnotationAction}
+                    convertToMask={convertToMask}
+                    convertToPolygon={convertToPolygon}
                 />
                 <ObjectButtonsContainer readonly={readonly} clientID={clientID} />
                 {(!!attributes.length || sizeControlsVisible) && (

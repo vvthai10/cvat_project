@@ -8,7 +8,7 @@ import Button from 'antd/lib/button';
 import { MenuProps } from 'antd/lib/menu';
 import Icon, {
     LinkOutlined, CopyOutlined, BlockOutlined, RetweetOutlined, DeleteOutlined, EditOutlined,
-    FunctionOutlined,
+    FunctionOutlined, SwapOutlined,
 } from '@ant-design/icons';
 
 import {
@@ -51,6 +51,8 @@ interface Props {
     edit(): void;
     slice(): void;
     runAnnotationAction(): void;
+    convertToMask(): void;
+    convertToPolygon(): void;
     jobInstance: Job;
 }
 
@@ -254,6 +256,37 @@ function RunAnnotationActionItem(props: ItemProps): JSX.Element {
     );
 }
 
+function ConvertToMaskItem(props: ItemProps): JSX.Element {
+    const { toolProps } = props;
+    const { convertToMask } = toolProps;
+
+    return (
+        <Button
+            type='link'
+            icon={<SwapOutlined />}
+            onClick={convertToMask}
+            className='cvat-object-item-menu-convert-to-mask'
+        >
+            Convert to mask
+        </Button>
+    );
+}
+
+function ConvertToPolygonItem(props: ItemProps): JSX.Element {
+    const { toolProps } = props;
+    const { convertToPolygon } = toolProps;
+    return (
+        <Button
+            type='link'
+            icon={<SwapOutlined />}
+            onClick={convertToPolygon}
+            className='cvat-object-item-menu-convert-to-polygon'
+        >
+            Convert to polygon
+        </Button>
+    );
+}
+
 export default function ItemMenu(props: Props): MenuProps {
     const {
         readonly, shapeType, objectType, colorBy, jobInstance,
@@ -272,6 +305,8 @@ export default function ItemMenu(props: Props): MenuProps {
         EDIT_MASK = 'edit_mask',
         SLICE_ITEM = 'slice_item',
         RUN_ANNOTATION_ACTION = 'run_annotation_action',
+        CONVERT_TO_MASK = 'convert_to_mask',
+        CONVERT_TO_POLYGON = 'convert_to_polygon',
     }
 
     const is2D = jobInstance.dimension === DimensionType.DIMENSION_2D;
@@ -300,6 +335,21 @@ export default function ItemMenu(props: Props): MenuProps {
             key: MenuKeys.SLICE_ITEM,
             label: <SliceItem key={MenuKeys.SLICE_ITEM} toolProps={props} />,
         });
+    }
+
+    // Add conversion options for 2D shapes
+    if (is2D && !readonly && objectType === ObjectType.SHAPE) {
+        if (shapeType === ShapeType.POLYGON) {
+            items.push({
+                key: MenuKeys.CONVERT_TO_MASK,
+                label: <ConvertToMaskItem key={MenuKeys.CONVERT_TO_MASK} toolProps={props} />,
+            });
+        } else if (shapeType === ShapeType.MASK) {
+            items.push({
+                key: MenuKeys.CONVERT_TO_POLYGON,
+                label: <ConvertToPolygonItem key={MenuKeys.CONVERT_TO_POLYGON} toolProps={props} />,
+            });
+        }
     }
 
     if (!readonly) {

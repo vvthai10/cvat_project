@@ -9,8 +9,10 @@ import config from 'config';
 import HistogramEqualizationImplementation, { HistogramEqualization } from './histogram-equalization';
 import TrackerMImplementation from './tracker-mil';
 import IntelligentScissorsImplementation, { IntelligentScissors } from './intelligent-scissors';
-import { OpenCVTracker } from './opencv-interfaces';
+import { OpenCVShapesConvert, OpenCVTracker } from './opencv-interfaces';
 import TrackerMILAction from './annotations-actions/tracker-mil';
+import ShapesConvertImplementation from './shapes-convert';
+import ShapesConvertAction from './annotations-actions/shapes-convert';
 
 const core = getCore();
 
@@ -38,6 +40,10 @@ export interface ImgProc {
 
 export interface Tracking {
     trackerMIL: OpenCVTracker;
+}
+
+export interface ShapesConverting {
+    shapesConvert: OpenCVShapesConvert;
 }
 
 export enum MatType {
@@ -327,8 +333,23 @@ export class OpenCVWrapper {
             },
         };
     }
+
+    public get converting(): ShapesConverting {
+        return {
+            shapesConvert: {
+                model: () => {
+                    this.checkInitialization();
+                    return new ShapesConvertImplementation(this);
+                },
+                name: 'Shapes converter: masks to polygons',
+                description: 'Lightweight client-side algorithm, useful to track simple objects',
+                kind: 'opencv_shapes_convert',
+            },
+        };
+    }
 }
 
 const openCVWrapper = new OpenCVWrapper();
 await core.actions.register(new TrackerMILAction(openCVWrapper));
+await core.actions.register(new ShapesConvertAction(openCVWrapper));
 export default openCVWrapper;

@@ -22,3 +22,20 @@ export interface OpenCVTracker {
     kind: string;
     model: (() => TrackerModel);
 }
+
+export interface ShapesConvertResult {
+    updated: boolean;
+    points: number[][];
+}
+
+export interface ShapesConvertModel {
+    name: string;
+    polygonToMask: (points: number[]) => Promise<ShapesConvertResult>;
+}
+
+export interface OpenCVShapesConvert {
+    name: string;
+    description: string;
+    kind: string;
+    model: (() => ShapesConvertModel);
+}

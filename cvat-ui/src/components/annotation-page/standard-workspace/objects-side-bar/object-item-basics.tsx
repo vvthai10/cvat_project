@@ -52,6 +52,8 @@ interface Props {
     runAnnotationAction(): void;
     edit(): void;
     slice(): void;
+    convertToMask(): void;
+    convertToPolygon(): void;
 }
 
 function ItemTopComponent(props: Props): JSX.Element {
@@ -90,6 +92,8 @@ function ItemTopComponent(props: Props): JSX.Element {
         runAnnotationAction,
         edit,
         slice,
+        convertToMask,
+        convertToPolygon,
         jobInstance,
     } = props;
 
@@ -173,6 +177,8 @@ function ItemTopComponent(props: Props): JSX.Element {
                             edit,
                             slice,
                             runAnnotationAction,
+                            convertToMask,
+                            convertToPolygon,
                         })}
                     >
                         <Col span={2}>
